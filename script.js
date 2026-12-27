@@ -1,81 +1,89 @@
-function alertBox(msg) {
-    const box = document.createElement("div")
-    box.className = "alertbox"
-    box.textContent = msg
-    document.getElementById("alerts").appendChild(box)
-    setTimeout(()=>box.remove(), 2000)
-}
-
-document.getElementById("btnCalcular").addEventListener("click", calcular)
-document.getElementById("btnLimpiar").addEventListener("click", limpiar)
-
-function limpiar() {
-    document.getElementById("datos").value = ""
-    document.querySelector("#tabla tbody").innerHTML = ""
-    document.getElementById("resultados").textContent = ""
-}
+const $ = id => document.getElementById(id);
+const num = (x, d = 2) => Number(x.toFixed(d)).toLocaleString('es-GT', { maximumFractionDigits: d });
+let tabla = null;
 
 function calcular() {
-    let txt = document.getElementById("datos").value.trim()
-    if (!txt) return alertBox("Ingresa datos.")
-    let datos = txt.split(/[\s,]+/).map(Number)
-    if (datos.some(isNaN)) return alertBox("Solo números.")
-    if (datos.length < 21) return alertBox("Mínimo 21 datos.")
-
-    datos.sort((a,b)=>a-b)
-    let n = datos.length
-    let min = datos[0]
-    let max = datos[n-1]
-    let rango = max - min
-    let k = Math.round(1 + 3.322 * Math.log10(n))
-    let a = Math.ceil(rango / k)
-
-    let limites = []
-    let ini = min
-    while (ini <= max) {
-        let fin = ini + a - 1
-        limites.push([ini, fin])
-        ini = fin + 1
-    }
-
-    let frec_abs = limites.map(r => datos.filter(x => x>=r[0] && x<=r[1]).length)
-    let frec_acum = []
-    let acum = 0
-    frec_abs.forEach(f => {acum+=f; frec_acum.push(acum)})
-    let frec_rel = frec_abs.map(f=>f/n)
-    let frec_pct = frec_rel.map(f=>(f*100).toFixed(2))
-    let marcas = limites.map(r=>((r[0]+r[1])/2).toFixed(2))
-
-    let tbody = document.querySelector("#tabla tbody")
-    tbody.innerHTML = ""
-    for (let i=0;i<limites.length;i++) {
-        tbody.innerHTML += `
-        <tr>
-            <td>${limites[i][0]} - ${limites[i][1]}</td>
-            <td>${marcas[i]}</td>
-            <td>${frec_abs[i]}</td>
-            <td>${frec_acum[i]}</td>
-            <td>${frec_rel[i].toFixed(4)}</td>
-            <td>${frec_pct[i]}%</td>
-        </tr>`
-    }
-
-    let media = datos.reduce((a,b)=>a+b,0)/n
-    let mediana = n%2===0 ? (datos[n/2-1]+datos[n/2])/2 : datos[(n-1)/2]
-    let map = {}
-    datos.forEach(x=>map[x]=(map[x]||0)+1)
-    let maxF = Math.max(...Object.values(map))
-    let moda = Object.keys(map).filter(x=>map[x]==maxF)
-    let desv_media = datos.reduce((a,x)=>a+Math.abs(x-media),0)/n
-    let desv_est = Math.sqrt(datos.reduce((a,x)=>a+(x-media)**2,0)/n)
-
-    document.getElementById("resultados").textContent =
-        "Media: " + media.toFixed(2) +
-        "\nMediana: " + mediana.toFixed(2) +
-        "\nModa: " + moda.join(", ") +
-        "\nDesviación media: " + desv_media.toFixed(2) +
-        "\nDesviación estándar: " + desv_est.toFixed(2) +
-        "\nRango: " + rango +
-        "\nNúmero de clases: " + k +
-        "\nAmplitud de clase: " + a
+  try {
+    const datos = leerDatos($('datos').value);
+    tabla = tablaFrecuencia(datos);
+    $('estado').className = '';
+    $('estado').textContent = `${datos.length} datos en ${tabla.clases.length} clases.`;
+    mostrar(medidas(datos));
+    $('salida').hidden = false;
+  } catch (e) {
+    $('estado').className = 'error';
+    $('estado').textContent = e.message;
+    $('salida').hidden = true;
+  }
 }
+
+function mostrar(m) {
+  const { clases, decimales: d } = tabla;
+  $('filas').innerHTML = clases.map(c => `<tr><th scope="row">${c.inf.toFixed(d)} – ${c.sup.toFixed(d)}</th><td>${num(c.marca, d + 1)}</td>
+    <td>${c.f}</td><td>${c.F}</td><td>${c.fr.toFixed(4)}</td><td>${(c.fr * 100).toFixed(2)}%</td></tr>`).join('');
+  $('pie').innerHTML = `<tr><th scope="row">Total</th><td></td><td>${m.n}</td><td></td><td>1.0000</td><td>100%</td></tr>`;
+
+  const moda = !m.moda.length ? 'No hay' : m.moda.length > 5 ? `${m.moda.length} valores` : m.moda.map(x => num(x, d)).join(', ');
+  $('medidas').innerHTML = [
+    ['Media', num(m.media)], ['Mediana', num(m.mediana)], ['Moda', moda],
+    ['Mínimo', num(m.min, d)], ['Máximo', num(m.max, d)], ['Rango', num(tabla.rango, d)],
+    ['Primer cuartil', num(m.q1)], ['Tercer cuartil', num(m.q3)], ['Desviación media', num(m.desviacionMedia)],
+    ['Desviación estándar (población)', num(m.desviacionPoblacional)], ['Desviación estándar (muestra)', num(m.desviacionMuestral)],
+    ['Coeficiente de variación', m.variacion === null ? 'No aplica' : num(m.variacion) + '%'],
+    ['Clases según Sturges', tabla.sturges], ['Clases usadas', clases.length], ['Amplitud de clase', num(tabla.amplitud, d)],
+  ].map(([t, v]) => `<div><dt>${t}</dt><dd>${v}</dd></div>`).join('');
+
+  graficar('histograma', Math.max(...clases.map(c => c.f)), false);
+  graficar('ojiva', m.n, true);
+}
+
+function graficar(id, maximo, esOjiva) {
+  const { clases, decimales: d } = tabla;
+  const W = 560, H = 320, izq = 48, abajo = 44, arriba = 22;
+  const alto = H - abajo - arriba, ancho = (W - izq - 12) / clases.length;
+  const paso = pasoBonito(maximo / 4), tope = Math.ceil(maximo / paso) * paso;
+  const y = v => arriba + alto - v / tope * alto;
+  let s = '';
+  for (let v = 0; v <= tope; v += paso) s += `<path class="guia" d="M${izq} ${y(v)}H${W - 12}"/><text x="${izq - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  const cada = Math.ceil(clases.length / 8);
+  clases.forEach((c, i) => {
+    if (i % cada === 0) s += `<text x="${izq + (i + .5) * ancho}" y="${H - 22}" text-anchor="middle">${num(c.marca, d + 1)}</text>`;
+  });
+  if (esOjiva) {
+    const pts = [[izq, y(0)], ...clases.map((c, i) => [izq + (i + 1) * ancho, y(c.F)])];
+    s += `<polyline class="linea" points="${pts.map(p => p.join()).join(' ')}"/>`;
+    clases.forEach((c, i) => { const [px, py] = pts[i + 1]; s += `<circle class="punto" cx="${px}" cy="${py}" r="4"><title>Hasta ${c.sup.toFixed(d)}: ${c.F}</title></circle>`; });
+  } else {
+    clases.forEach((c, i) => {
+      const x = izq + i * ancho;
+      s += `<rect class="barra" x="${x + 1}" y="${y(c.f)}" width="${ancho - 2}" height="${y(0) - y(c.f)}"><title>${c.inf.toFixed(d)} a ${c.sup.toFixed(d)}: ${c.f}</title></rect>`;
+      if (ancho > 24) s += `<text class="valor" x="${x + ancho / 2}" y="${y(c.f) - 6}" text-anchor="middle">${c.f}</text>`;
+    });
+  }
+  s += `<text x="${(W + izq) / 2}" y="${H - 4}" text-anchor="middle">Marca de clase</text>`;
+  $(id).innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esOjiva ? 'Ojiva de frecuencia acumulada' : 'Histograma de frecuencia absoluta'}">${s}</svg>`;
+}
+
+function pasoBonito(x) {
+  const base = 10 ** Math.floor(Math.log10(Math.max(1, x)));
+  return Math.max(1, [1, 2, 5, 10].find(f => f * base >= x) * base);
+}
+
+$('formulario').onsubmit = e => { e.preventDefault(); calcular(); };
+$('ejemplo').onclick = () => { $('datos').value = datosEjemplo().join(' '); calcular(); };
+$('limpiar').onclick = () => { $('datos').value = ''; $('estado').textContent = ''; $('salida').hidden = true; $('datos').focus(); };
+$('archivo').onchange = async e => {
+  const archivo = e.target.files[0];
+  if (archivo) { $('datos').value = await archivo.text(); calcular(); }
+  e.target.value = '';
+};
+$('csv').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + aCSV(tabla.clases)], { type: 'text/csv' }));
+  a.download = 'tabla-frecuencia.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+$('imprimir').onclick = () => print();
+
+$('ejemplo').click();
